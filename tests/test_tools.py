@@ -125,10 +125,25 @@ def test_tool_06_table_extractor(tmp_path):
 
 
 def test_tool_07_encryption_manager(tmp_path):
+    from pdf_document_utilities.tools.pdf_encryption_manager import _SUPPORTS_AES
+    import pytest
+
     pdf = tmp_path / "plain.pdf"
     _create_dummy_pdf(str(pdf), pages=2)
     out_enc = tmp_path / "enc.pdf"
     out_dec = tmp_path / "dec.pdf"
+
+    if not _SUPPORTS_AES:
+        with pytest.raises(RuntimeError, match="cryptography"):
+            execute_pdf_encryption_manager(
+                mode="encrypt",
+                input_path=str(pdf),
+                output_path=str(out_enc),
+                password="PassWord123!",
+            )
+        algo = "RC4-128"
+    else:
+        algo = "AES-256"
 
     # Encrypt
     res_enc = execute_pdf_encryption_manager(
@@ -136,8 +151,10 @@ def test_tool_07_encryption_manager(tmp_path):
         input_path=str(pdf),
         output_path=str(out_enc),
         password="PassWord123!",
+        algorithm=algo,
     )
     assert res_enc["status"] == "success"
+    assert res_enc["algorithm"] == algo
 
     # Decrypt
     res_dec = execute_pdf_encryption_manager(
