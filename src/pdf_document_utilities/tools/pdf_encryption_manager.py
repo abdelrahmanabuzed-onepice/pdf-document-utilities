@@ -34,6 +34,8 @@ def execute_pdf_encryption_manager(
     Returns:
         Structured dictionary reporting encryption status.
     """
+    if not password:
+        raise ValueError("Password must not be empty.")
     if not os.path.isfile(input_path):
         raise FileNotFoundError(f"PDF document not found: {input_path}")
 
@@ -51,7 +53,9 @@ def execute_pdf_encryption_manager(
 
     elif mode == "encrypt":
         if reader.is_encrypted:
-            reader.decrypt(password)
+            decrypt_res = reader.decrypt(password)
+            if decrypt_res == 0:
+                raise ValueError("Input PDF is already encrypted and provided password is incorrect.")
 
         writer = pypdf.PdfWriter()
         for page in reader.pages:
@@ -88,6 +92,11 @@ def execute_pdf_encryption_manager(
         "output_path": output_path,
         "pages_processed": len(writer.pages),
         "algorithm": selected_algo if mode == "encrypt" else "none",
+        "security_warning": (
+            "RC4-128 is cryptographically deprecated; migrate to AES-256."
+            if mode == "encrypt" and selected_algo == "RC4-128"
+            else None
+        ),
     }
 
 

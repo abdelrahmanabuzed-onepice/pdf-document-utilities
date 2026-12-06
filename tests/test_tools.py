@@ -206,3 +206,304 @@ def test_tool_10_form_field_inspector(tmp_path):
     res = execute_pdf_form_field_inspector(input_path=str(pdf))
     assert res["status"] == "success"
     assert res["total_fields"] == 0
+
+
+def test_metadata_scrubber_detects_active_js_and_windows_path_leak(tmp_path):
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    js_action = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/JavaScript"),
+        pypdf.generic.NameObject("/JS"): pypdf.generic.TextStringObject("app.alert(1);"),
+    })
+    annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): js_action,
+    })
+    page[pypdf.generic.NameObject("/Annots")] = pypdf.generic.ArrayObject([annot])
+    writer._root_object[pypdf.generic.NameObject("/OpenAction")] = js_action
+    writer.add_metadata({"/Author": r"C:\Users\abdelrahman\Desktop\secret.docx"})
+
+    src_pdf = tmp_path / "risky.pdf"
+    with open(src_pdf, "wb") as f:
+        writer.write(f)
+
+    insp = execute_pdf_metadata_scrubber(input_path=str(src_pdf), inspect_only=True)
+    assert "javascript_action" in insp["security_indicators"]
+    assert "open_action" in insp["security_indicators"]
+    assert "windows_path_leak" in insp["security_indicators"]
+    assert "[REDACTED-USER]" in insp["metadata_fields"]["Author"]
+    assert "abdelrahman" not in insp["metadata_fields"]["Author"]
+
+    clean_pdf = tmp_path / "scrubbed.pdf"
+    scrub = execute_pdf_metadata_scrubber(input_path=str(src_pdf), output_path=str(clean_pdf))
+    assert scrub["active_actions_stripped"] is True
+
+    post = execute_pdf_metadata_scrubber(input_path=str(clean_pdf), inspect_only=True)
+    assert "javascript_action" not in post["security_indicators"]
+    assert "open_action" not in post["security_indicators"]
+    assert "Author" not in post["metadata_fields"]
+
+
+def test_pdf_text_extractor_redacts_public_ip_and_user_path_in_text(tmp_path, monkeypatch):
+    pdf = tmp_path / "sample.pdf"
+    _create_dummy_pdf(str(pdf), pages=1)
+
+    class _FakePage:
+        def extract_text(self):
+            return (
+                "تقرير فحص: https://admin:pw99@203.0.113.45/api "
+                "file C:\\Users\\nuns\\notes.txt contact lead@acme.test local 192.168.1.1"
+            )
+
+    class _FakeReader:
+        def __init__(self, _path):
+            self.pages = [_FakePage()]
+
+    monkeypatch.setattr(pypdf, "PdfReader", _FakeReader)
+    res = execute_pdf_text_extractor(input_path=str(pdf))
+    text_out = res["pages"][0]["text"]
+    assert res["arabic_character_count"] > 0
+    assert "[REDACTED-SECRET]" in text_out
+    assert "[REDACTED-IP]" in text_out
+    assert "[REDACTED-USER]" in text_out
+    assert "203.0.113.45" not in text_out
+    assert "192.168.1.1" in text_out
+    assert "lead@acme.test" in res["extracted_emails"]
+    assert any("[REDACTED-IP]" in u for u in res["extracted_urls"])
+
+
+def test_encryption_manager_rejects_empty_and_wrong_reencrypt_password(tmp_path):
+    import pytest
+    from pdf_document_utilities.tools.pdf_encryption_manager import _SUPPORTS_AES
+
+    pdf = tmp_path / "plain.pdf"
+    _create_dummy_pdf(str(pdf), pages=1)
+    enc_pdf = tmp_path / "enc.pdf"
+    reenc_pdf = tmp_path / "reenc.pdf"
+
+    with pytest.raises(ValueError, match="empty"):
+        execute_pdf_encryption_manager(
+            mode="encrypt", input_path=str(pdf), output_path=str(enc_pdf), password=""
+        )
+
+    algo = "AES-256" if _SUPPORTS_AES else "RC4-128"
+    execute_pdf_encryption_manager(
+        mode="encrypt", input_path=str(pdf), output_path=str(enc_pdf), password="CorrectPassword1!", algorithm=algo
+    )
+    with pytest.raises(ValueError, match="incorrect"):
+        execute_pdf_encryption_manager(
+            mode="encrypt", input_path=str(enc_pdf), output_path=str(reenc_pdf), password="WrongPassword!", algorithm=algo
+        )
+
+
+def test_privacy_ipv6_public_folder_and_idempotent_redaction():
+    from pdf_document_utilities.tools._privacy import (
+        csv_safe_cell,
+        is_local_ip,
+        is_public_ip,
+        sanitize_document_text,
+    )
+
+    assert is_local_ip("::1") is True
+    assert is_local_ip("::ffff:127.0.0.1") is True
+    assert is_public_ip("2001:db8::9") is True
+    assert is_public_ip("::ffff:203.0.113.5") is True
+    assert is_public_ip("10:12:45") is False
+
+    raw = (
+        "10:12:45 https://u:pass@203.0.113.8/p v6=2001:db8::9 mapped=::ffff:198.51.100.2 "
+        r"local=::1/127.0.0.1 token=github_pat_1234567890abcdef path=C:\Users\nuns\doc C:\Users\Public\ok"
+    )
+    once = sanitize_document_text(raw)
+    assert once == sanitize_document_text(once)
+    assert "10:12:45" in once
+    assert "203.0.113.8" not in once
+    assert "2001:db8::9" not in once
+    assert "198.51.100.2" not in once
+    assert "github_pat_1234567890abcdef" not in once
+    assert "C:\\Users\\[REDACTED-USER]" in once
+    assert "C:\\Users\\Public\\ok" in once
+    assert "127.0.0.1" in once
+    assert csv_safe_cell(" =CMD|calc\r\nx") == "' =CMD|calc\nx"
+
+
+def test_metadata_scrubber_strips_submitform_and_gotor_triggers(tmp_path):
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    submit_action = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/SubmitForm"),
+    })
+    gotor_action = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/GoToR"),
+    })
+    ann1 = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/A"): submit_action,
+    })
+    ann2 = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/A"): gotor_action,
+    })
+    page[pypdf.generic.NameObject("/Annots")] = pypdf.generic.ArrayObject([ann1, ann2])
+
+    src_pdf = tmp_path / "submit_gotor.pdf"
+    with open(src_pdf, "wb") as f:
+        writer.write(f)
+
+    insp = execute_pdf_metadata_scrubber(input_path=str(src_pdf), inspect_only=True)
+    assert {"submit_form_action", "remote_goto_action"} <= set(insp["security_indicators"])
+
+    clean_pdf = tmp_path / "scrubbed_triggers.pdf"
+    execute_pdf_metadata_scrubber(input_path=str(src_pdf), output_path=str(clean_pdf))
+    post = execute_pdf_metadata_scrubber(input_path=str(clean_pdf), inspect_only=True)
+    assert "submit_form_action" not in post["security_indicators"]
+    assert "remote_goto_action" not in post["security_indicators"]
+
+
+def test_pdf_table_extractor_formula_guard_privacy_and_rc4_warning(tmp_path, monkeypatch):
+    pdf = tmp_path / "tables.pdf"
+    _create_dummy_pdf(str(pdf), pages=1)
+    out_csv = tmp_path / "tables.csv"
+
+    class _FakePage:
+        def extract_text(self):
+            return (
+                "الاسم | المضيف | ملاحظة\n"
+                "أحمد | 203.0.113.50 | =SUM(A1:A2)\n"
+            )
+
+    class _FakeReader:
+        def __init__(self, _path):
+            self.pages = [_FakePage()]
+
+    monkeypatch.setattr(pypdf, "PdfReader", _FakeReader)
+    res = execute_pdf_table_extractor(input_path=str(pdf), output_path=str(out_csv), excel_bom=True)
+    assert res["tables_detected"] == 1
+    raw = out_csv.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    assert "[REDACTED-IP]" in text
+    assert "203.0.113.50" not in text
+    assert "'=SUM(A1:A2)" in text
+
+    monkeypatch.undo()
+    rc4_out = tmp_path / "rc4.pdf"
+    rc4_res = execute_pdf_encryption_manager(
+        mode="encrypt", input_path=str(pdf), output_path=str(rc4_out), password="SecretPassword1!", algorithm="RC4-128"
+    )
+    assert rc4_res["security_warning"] is not None
+    assert "RC4-128" in rc4_res["security_warning"]
+
+
+def test_metadata_scrubber_xmp_leak_and_dangerous_uri_stripping(tmp_path):
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    writer.add_metadata({"/Author": "C:/Users/abdelrahman/Desktop/source.docx"})
+
+    xmp_stream = pypdf.generic.StreamObject()
+    xmp_stream.set_data(
+        b"<x:xmpmeta><dc:creator>C:/Users/abdelrahman/xmp/tool.exe</dc:creator></x:xmpmeta>"
+    )
+    xmp_ref = writer._add_object(xmp_stream)
+    writer._root_object[pypdf.generic.NameObject("/Metadata")] = xmp_ref
+
+    js_uri_annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/URI"),
+            pypdf.generic.NameObject("/URI"): pypdf.generic.TextStringObject("javascript:alert(1)"),
+        }),
+    })
+    gotoe_annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/GoToE"),
+        }),
+    })
+    safe_uri_annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/URI"),
+            pypdf.generic.NameObject("/URI"): pypdf.generic.TextStringObject("https://example.org/docs"),
+        }),
+    })
+    page[pypdf.generic.NameObject("/Annots")] = pypdf.generic.ArrayObject(
+        [js_uri_annot, gotoe_annot, safe_uri_annot]
+    )
+
+    src_pdf = tmp_path / "xmp_uri.pdf"
+    with open(src_pdf, "wb") as f:
+        writer.write(f)
+
+    insp = execute_pdf_metadata_scrubber(input_path=str(src_pdf), inspect_only=True)
+    assert "xmp_metadata_present" in insp["security_indicators"]
+    assert "xmp_windows_path_leak" in insp["security_indicators"]
+    assert "windows_path_leak" in insp["security_indicators"]
+    assert "embedded_goto_action" in insp["security_indicators"]
+    assert "abdelrahman" not in insp["metadata_fields"]["Author"]
+
+    clean_pdf = tmp_path / "cleaned_xmp_uri.pdf"
+    execute_pdf_metadata_scrubber(input_path=str(src_pdf), output_path=str(clean_pdf))
+    post = execute_pdf_metadata_scrubber(input_path=str(clean_pdf), inspect_only=True)
+    assert "xmp_metadata_present" not in post["security_indicators"]
+    assert "xmp_windows_path_leak" not in post["security_indicators"]
+    assert "embedded_goto_action" not in post["security_indicators"]
+
+    clean_reader = pypdf.PdfReader(str(clean_pdf))
+    remaining_annots = clean_reader.pages[0].get("/Annots") or []
+    assert len(remaining_annots) == 1
+    kept_uri = str(remaining_annots[0].get_object()["/A"]["/URI"])
+    assert kept_uri == "https://example.org/docs"
+
+
+def test_form_field_inspector_privacy_signatures_aa_and_proxy_auth(tmp_path, monkeypatch):
+    from pdf_document_utilities.tools._privacy import sanitize_document_text
+
+    pdf = tmp_path / "acro.pdf"
+    _create_dummy_pdf(str(pdf), pages=1)
+    out_json = tmp_path / "acro_report.json"
+
+    class _FakeFormReader:
+        def __init__(self, _path):
+            pass
+
+        def get_fields(self):
+            return {
+                "sig_approver": {
+                    "/FT": "/Sig",
+                    "/V": "Signed C:/Users/abdelrahman/cert.pfx",
+                    "/Ff": 1,
+                },
+                "notes": {
+                    "/FT": "/Tx",
+                    "/V": "توقيع Proxy-Authorization: Basic secret12345 IP 203.0.113.77 Basic docs",
+                    "/DV": "https://u:pw99@198.51.100.4/cb",
+                    "/AA": {"/K": "calc()"},
+                },
+            }
+
+    monkeypatch.setattr(pypdf, "PdfReader", _FakeFormReader)
+    res = execute_pdf_form_field_inspector(input_path=str(pdf), output_path=str(out_json))
+    assert res["signature_fields_count"] == 1
+    assert res["has_digital_signatures"] is True
+    assert res["additional_action_fields"] == ["notes"]
+
+    raw_report = out_json.read_text(encoding="utf-8")
+    assert "توقيع" in raw_report
+    assert "abdelrahman" not in raw_report
+    assert "secret12345" not in raw_report
+    assert "pw99" not in raw_report
+    assert "203.0.113.77" not in raw_report
+    assert "198.51.100.4" not in raw_report
+    assert "Basic docs" in raw_report
+    assert "[REDACTED-USER]" in raw_report
+    assert "[REDACTED-SECRET]" in raw_report
+    assert "[REDACTED-IP]" in raw_report
+    assert sanitize_document_text(raw_report) == raw_report
+
+
+

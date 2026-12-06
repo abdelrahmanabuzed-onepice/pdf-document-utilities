@@ -1,5 +1,9 @@
 # PDF Document Utilities
 
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Portfolio Hub](https://img.shields.io/badge/Portfolio-pdf--document--utilities-0ea5e9)](https://abdelrahmanabuzed-onepice.github.io/#pdf-document-utilities)
+
 An offline, stream-oriented Python suite for document restructuring, metadata scrubbing, text/table extraction, and cryptographic security operations.
 
 ## Architecture
@@ -85,7 +89,8 @@ Execute the unit test suite:
 pytest tests/
 ```
 
-## Author
+## Author & Bilingual Summary (نبذة عربية)
 
-Abdelrahman Abouzed  
-GitHub: [abdelrahmanabuzed-onepice](https://github.com/abdelrahmanabuzed-onepice)
+Abdelrahman Abouzed — [GitHub `@abdelrahmanabuzed-onepice`](https://github.com/abdelrahmanabuzed-onepice) • [Portfolio Hub (`#pdf-document-utilities`)](https://abdelrahmanabuzed-onepice.github.io/#pdf-document-utilities) • [everyday-dev-tools](https://github.com/abdelrahmanabuzed-onepice/everyday-dev-tools) • [100 Python Automation Arsenal](https://github.com/abdelrahmanabuzed-onepice/100-python-automation-arsenal).
+
+**بالعربية:** أدوات معالجة وفحص ملفات PDF أوفلاين (استخراج النصوص العربية والإنجليزية، مسح البيانات الوصفية، وكشف السكربتات والأفعال التلقائية الخطرة) مع تعقيم المعلومات الحساسة.

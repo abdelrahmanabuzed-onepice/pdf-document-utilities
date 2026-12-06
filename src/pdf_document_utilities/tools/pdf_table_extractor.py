@@ -1,5 +1,7 @@
 """PDF tabular structure detection and CSV extraction engine."""
 
+from __future__ import annotations
+
 import argparse
 import csv
 import os
@@ -7,6 +9,11 @@ import re
 import sys
 from typing import Any, Dict, List, Optional
 import pypdf
+
+from pdf_document_utilities.tools._privacy import (
+    csv_safe_cell,
+    sanitize_document_text,
+)
 
 
 def _extract_tables_from_text(text: str, min_columns: int = 2) -> List[List[List[str]]]:
@@ -40,20 +47,12 @@ def execute_pdf_table_extractor(
     output_path: Optional[str] = None,
     page_numbers: Optional[List[int]] = None,
     min_columns: int = 2,
+    redact_privacy: bool = True,
+    excel_bom: bool = False,
 ) -> Dict[str, Any]:
-    """Extract structured tabular data from PDF documents into CSV matrices.
-
-    Args:
-        input_path: Path to target PDF.
-        output_path: Optional path to write extracted CSV.
-        page_numbers: Optional 1-indexed page list to scan.
-        min_columns: Minimum column count threshold for table rows.
-
-    Returns:
-        Structured dictionary reporting discovered tables and rows.
-    """
+    """Extract structured tabular data from PDF documents into sanitized CSV matrices."""
     if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {input_path}")
+        raise FileNotFoundError(f"PDF document not found: {sanitize_document_text(input_path)}")
 
     reader = pypdf.PdfReader(input_path)
     total_pages = len(reader.pages)
@@ -69,6 +68,8 @@ def execute_pdf_table_extractor(
     for idx in target_indices:
         page = reader.pages[idx]
         text = page.extract_text() or ""
+        if redact_privacy:
+            text = sanitize_document_text(text)
         page_tables = _extract_tables_from_text(text, min_columns=min_columns)
 
         for t_idx, tbl in enumerate(page_tables):
@@ -84,16 +85,17 @@ def execute_pdf_table_extractor(
     if output_path and flat_rows:
         os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
         max_cols = max(len(r) for r in flat_rows)
-        with open(output_path, "w", encoding="utf-8", newline="") as out_f:
+        out_enc = "utf-8-sig" if excel_bom else "utf-8"
+        with open(output_path, "w", encoding=out_enc, newline="") as out_f:
             writer = csv.writer(out_f)
             for row in flat_rows:
                 padded = row + [""] * (max_cols - len(row))
-                writer.writerow(padded)
+                writer.writerow([csv_safe_cell(cell) for cell in padded])
 
     return {
         "status": "success",
-        "input_path": input_path,
-        "output_path": output_path,
+        "input_path": sanitize_document_text(input_path),
+        "output_path": sanitize_document_text(output_path) if output_path else None,
         "tables_detected": len(all_tables),
         "total_rows_extracted": len(flat_rows),
         "tables": all_tables,
@@ -121,6 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         help="Minimum columns to qualify as tabular data",
     )
+    parser.add_argument("--excel-bom", action="store_true", help="Write UTF-8-SIG BOM for Arabic Excel CSV compatibility")
     return parser
 
 
@@ -134,6 +137,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             output_path=args.output,
             page_numbers=args.pages,
             min_columns=args.min_cols,
+            excel_bom=args.excel_bom,
         )
         print(f"Extracted {res['tables_detected']} tables ({res['total_rows_extracted']} rows) from {res['input_path']}")
         return 0
