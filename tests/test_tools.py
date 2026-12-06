@@ -506,4 +506,71 @@ def test_form_field_inspector_privacy_signatures_aa_and_proxy_auth(tmp_path, mon
     assert sanitize_document_text(raw_report) == raw_report
 
 
+def test_privacy_kv_prose_pdf_dangerous_uri_ssrf_and_encrypt_path_redaction(tmp_path):
+    from pdf_document_utilities.tools._privacy import sanitize_document_text
+
+    sample = (
+        'Authorization: rawtok444 X-Goog-Api-Key: goog_9988 '
+        'password="qSec!" "client_secret": "sec_12345" ghs_serviceToken1234 '
+        'Basic docs explain Token bucket and Password failed prose'
+    )
+    once = sanitize_document_text(sample)
+    assert once == sanitize_document_text(once)
+    assert "Authorization: [REDACTED-SECRET]" in once
+    assert "rawtok444" not in once
+    assert "goog_9988" not in once
+    assert 'password="[REDACTED-SECRET]"' in once
+    assert "qSec!" not in once
+    assert '"client_secret": "[REDACTED-SECRET]"' in once
+    assert "sec_12345" not in once
+    assert "ghs_serviceToken1234" not in once
+    assert "Basic docs explain Token bucket and Password failed prose" in once
+
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    msix_annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/URI"),
+            pypdf.generic.NameObject("/URI"): pypdf.generic.TextStringObject("ms-appinstaller:?source=https://evil.test/app.appinstaller"),
+        }),
+    })
+    imds_annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/URI"),
+            pypdf.generic.NameObject("/URI"): pypdf.generic.TextStringObject("http://169.254.169.254/latest/meta-data/"),
+        }),
+    })
+    page[pypdf.generic.NameObject("/Annots")] = pypdf.generic.ArrayObject([msix_annot, imds_annot])
+
+    bad_pdf = tmp_path / "uri_risks.pdf"
+    with open(bad_pdf, "wb") as f:
+        writer.write(f)
+
+    insp = execute_pdf_metadata_scrubber(input_path=str(bad_pdf), inspect_only=True)
+    assert "dangerous_uri_scheme" in insp["security_indicators"]
+    assert "metadata_uri_ssrf" in insp["security_indicators"]
+
+    scrubbed_pdf = tmp_path / "uri_risks_clean.pdf"
+    execute_pdf_metadata_scrubber(input_path=str(bad_pdf), output_path=str(scrubbed_pdf))
+    post = execute_pdf_metadata_scrubber(input_path=str(scrubbed_pdf), inspect_only=True)
+    assert "dangerous_uri_scheme" not in post["security_indicators"]
+    assert "metadata_uri_ssrf" not in post["security_indicators"]
+
+    enc_out = tmp_path / "enc_out.pdf"
+    enc_res = execute_pdf_encryption_manager(
+        mode="encrypt",
+        input_path=str(scrubbed_pdf),
+        output_path=str(enc_out),
+        password="StrongPassword!1",
+        algorithm="RC4-128",
+    )
+    assert "[REDACTED-USER]" in enc_res["input_path"] or "Users" not in enc_res["input_path"]
+    assert f"Users\\{os.getlogin()}" not in enc_res["output_path"] if hasattr(os, "getlogin") else True
+
+
+
 

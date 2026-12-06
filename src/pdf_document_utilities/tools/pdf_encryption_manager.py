@@ -6,6 +6,8 @@ import sys
 from typing import Any, Dict, List, Optional
 import pypdf
 
+from pdf_document_utilities.tools._privacy import sanitize_document_text
+
 try:
     import cryptography  # noqa: F401
     _SUPPORTS_AES = True
@@ -37,7 +39,7 @@ def execute_pdf_encryption_manager(
     if not password:
         raise ValueError("Password must not be empty.")
     if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {input_path}")
+        raise FileNotFoundError(f"PDF document not found: {sanitize_document_text(input_path)}")
 
     reader = pypdf.PdfReader(input_path)
 
@@ -88,8 +90,8 @@ def execute_pdf_encryption_manager(
     return {
         "status": "success",
         "mode": mode,
-        "input_path": input_path,
-        "output_path": output_path,
+        "input_path": sanitize_document_text(input_path),
+        "output_path": sanitize_document_text(output_path),
         "pages_processed": len(writer.pages),
         "algorithm": selected_algo if mode == "encrypt" else "none",
         "security_warning": (

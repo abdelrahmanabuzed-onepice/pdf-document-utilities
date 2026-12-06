@@ -38,9 +38,24 @@ _DANGEROUS_URI_SCHEMES = (
     "data:",
     "file:",
     "ms-msdt:",
+    "ms-appinstaller:",
     "search-ms:",
+    "smb:",
     "cmd:",
 )
+_METADATA_URI_RE = re.compile(
+    r"(?i)(?:(?:::ffff:)?169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.goog|instance-data)"
+)
+
+
+def _classify_uri_risk(raw_uri: str) -> Optional[str]:
+    """Return risk indicator label if a PDF /URI contains a dangerous execution scheme or cloud IMDS target."""
+    compact = re.sub(r"[\x00-\x20]+", "", (raw_uri or "").strip()).lower()
+    if compact.startswith(_DANGEROUS_URI_SCHEMES):
+        return "dangerous_uri_scheme"
+    if _METADATA_URI_RE.search(compact):
+        return "metadata_uri_ssrf"
+    return None
 
 _WIN_PATH_PATTERN = re.compile(
     r"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public(?:[\\/]|$)|Default(?:[\\/]|$)|All Users(?:[\\/]|$)|\[REDACTED-USER\])[^\\/:*?\"<>|\r\n]+"
@@ -72,6 +87,10 @@ def _scan_pdf_objects_for_triggers(reader: pypdf.PdfReader) -> List[str]:
                 ks = str(k)
                 if ks in _SUSPICIOUS_PDF_KEYS:
                     found.add(_SUSPICIOUS_PDF_KEYS[ks])
+                    if ks == "/URI":
+                        uri_risk = _classify_uri_risk(str(v))
+                        if uri_risk:
+                            found.add(uri_risk)
                 if ks == "/S" and str(v) in _SUSPICIOUS_PDF_KEYS:
                     found.add(_SUSPICIOUS_PDF_KEYS[str(v)])
                 _walk(v, depth + 1, seen)
@@ -122,8 +141,7 @@ def _strip_page_active_annotations(page: pypdf.PageObject) -> None:
                 if subtype in _ACTIVE_STRIP_SUBTYPES:
                     continue
                 if subtype == "/URI":
-                    uri_val = str(action.get("/URI", "")).strip().lower()
-                    if uri_val.startswith(_DANGEROUS_URI_SCHEMES):
+                    if _classify_uri_risk(str(action.get("/URI", ""))) is not None:
                         continue
             clean_annots.append(ref)
         except Exception as exc:
