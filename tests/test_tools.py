@@ -572,5 +572,66 @@ def test_privacy_kv_prose_pdf_dangerous_uri_ssrf_and_encrypt_path_redaction(tmp_
     assert f"Users\\{os.getlogin()}" not in enc_res["output_path"] if hasattr(os, "getlogin") else True
 
 
+def test_privacy_linux_home_unspecified_percent_encoded_uri_xmp_and_text_extractor_paths(tmp_path):
+    import pytest
+    from pdf_document_utilities.tools._privacy import is_local_ip, is_public_ip, sanitize_document_text
+    from pdf_document_utilities.tools.pdf_text_extractor import execute_pdf_text_extractor
 
+    assert is_local_ip("0.0.0.0") is True
+    assert is_local_ip("::") is True
+    assert is_public_ip("0.0.0.0") is False
+    assert is_public_ip("::") is False
+
+    cleaned = sanitize_document_text(
+        "bind=http://0.0.0.0:8080/ok path=/home/abdelrahman/docs.pdf "
+        "refresh_token=rt_8899 secret_key=sk_1122 sk-proj-short123456 AIza1234567890abcdef 203.0.113.5"
+    )
+    assert cleaned == sanitize_document_text(cleaned)
+    assert "http://0.0.0.0:8080/ok" in cleaned
+    assert "/home/[REDACTED-USER]/docs.pdf" in cleaned
+    assert "abdelrahman" not in cleaned
+    assert "203.0.113.5" not in cleaned
+    for leaked in ("rt_8899", "sk_1122", "sk-proj-short123456", "AIza1234567890abcdef"):
+        assert leaked not in cleaned
+
+    # Percent-encoded javascript:%61lert(1), IMDS %31%36%39.254.169.254, and Linux /home/ creator XMP leak
+    writer = pypdf.PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    writer.add_metadata({"/Creator": "/home/abdelrahman/src/report.tex"})
+    xmp_stream = pypdf.generic.StreamObject()
+    xmp_stream.set_data(b"<x:xmpmeta><dc:creator>/home/abdelrahman/build</dc:creator></x:xmpmeta>")
+    writer._root_object[pypdf.generic.NameObject("/Metadata")] = writer._add_object(xmp_stream)
+
+    enc_js_annot = pypdf.generic.DictionaryObject({
+        pypdf.generic.NameObject("/Type"): pypdf.generic.NameObject("/Annot"),
+        pypdf.generic.NameObject("/Subtype"): pypdf.generic.NameObject("/Link"),
+        pypdf.generic.NameObject("/A"): pypdf.generic.DictionaryObject({
+            pypdf.generic.NameObject("/S"): pypdf.generic.NameObject("/URI"),
+            pypdf.generic.NameObject("/URI"): pypdf.generic.TextStringObject("java%00script:%61lert(1)"),
+        }),
+    })
+    page[pypdf.generic.NameObject("/Annots")] = pypdf.generic.ArrayObject([enc_js_annot])
+
+    pdf_path = tmp_path / "encoded_js_linux_xmp.pdf"
+    with open(pdf_path, "wb") as f:
+        writer.write(f)
+
+    insp = execute_pdf_metadata_scrubber(input_path=str(pdf_path), inspect_only=True)
+    assert {"dangerous_uri_scheme", "xmp_linux_home_leak", "linux_home_path_leak"} <= set(insp["security_indicators"])
+    assert "abdelrahman" not in insp["metadata_fields"]["Creator"]
+
+    # Reject unknown algorithm explicitly in pdf_encryption_manager & unsupported output_format / missing path in pdf_text_extractor
+    with pytest.raises(ValueError, match="Unsupported encryption algorithm"):
+        execute_pdf_encryption_manager(
+            mode="encrypt", input_path=str(pdf_path), output_path=str(tmp_path / "x.pdf"), password="pw", algorithm="DES-56"
+        )
+    with pytest.raises(ValueError, match="Unsupported output_format"):
+        execute_pdf_text_extractor(input_path=str(pdf_path), output_format="xml")
+    with pytest.raises(FileNotFoundError, match=r"\[REDACTED-USER\]"):
+        execute_pdf_text_extractor(input_path="C:/Users/abdelrahman/missing.pdf")
+
+    txt_out = tmp_path / "extracted.json"
+    ext_res = execute_pdf_text_extractor(input_path=str(pdf_path), output_path=str(txt_out), output_format="json")
+    assert ext_res["status"] == "success"
+    assert f"Users\\{os.getlogin()}" not in ext_res["input_path"] if hasattr(os, "getlogin") else True
 

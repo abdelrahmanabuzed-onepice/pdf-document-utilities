@@ -63,15 +63,17 @@ def execute_pdf_encryption_manager(
         for page in reader.pages:
             writer.add_page(page)
 
-        # Enforce requested AES cipher rather than silently downgrading to RC4-128
-        algo_flag = algorithm.upper()
+        # Enforce explicit allowed algorithm rather than silently falling back on unknown strings
+        algo_flag = (algorithm or "").strip().upper()
+        if algo_flag not in {"AES-256", "AES-128", "RC4-128"}:
+            raise ValueError(f"Unsupported encryption algorithm: {algorithm!r}. Choose 'AES-256', 'AES-128', or 'RC4-128'.")
         if "AES" in algo_flag:
             if not _SUPPORTS_AES:
                 raise RuntimeError(
                     "AES encryption requires the 'cryptography' package. "
                     "Install 'cryptography' or explicitly specify algorithm='RC4-128'."
                 )
-            selected_algo = "AES-256" if "256" in algo_flag else "AES-128"
+            selected_algo = algo_flag
         else:
             selected_algo = "RC4-128"
 

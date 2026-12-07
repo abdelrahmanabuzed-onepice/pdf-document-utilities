@@ -25,7 +25,10 @@ def execute_pdf_text_extractor(
 ) -> Dict[str, Any]:
     """Extract textual content from PDF pages with bilingual Arabic stats and IOC scrubbing."""
     if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {input_path}")
+        raise FileNotFoundError(sanitize_document_text(f"PDF document not found: {input_path}"))
+    fmt = output_format.lower()
+    if fmt not in ("text", "json"):
+        raise ValueError(f"Unsupported output_format: {output_format!r}. Choose 'text' or 'json'.")
 
     reader = pypdf.PdfReader(input_path)
     total_pages = len(reader.pages)
@@ -69,7 +72,7 @@ def execute_pdf_text_extractor(
     if output_path:
         os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as out_f:
-            if output_format.lower() == "json":
+            if fmt == "json":
                 json.dump(pages_text, out_f, indent=2, ensure_ascii=False)
             else:
                 out_f.write(combined_text)
@@ -79,8 +82,8 @@ def execute_pdf_text_extractor(
 
     return {
         "status": "success",
-        "input_path": input_path,
-        "output_path": output_path,
+        "input_path": sanitize_document_text(input_path),
+        "output_path": sanitize_document_text(output_path) if output_path else None,
         "pages_extracted": len(pages_text),
         "total_pages": total_pages,
         "total_characters": total_characters,

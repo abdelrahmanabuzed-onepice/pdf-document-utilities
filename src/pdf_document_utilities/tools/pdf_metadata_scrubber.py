@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from typing import Any, Dict, List, Optional, Set
+from urllib.parse import unquote
 import pypdf
 
 from pdf_document_utilities.tools._privacy import sanitize_document_text
@@ -50,7 +51,8 @@ _METADATA_URI_RE = re.compile(
 
 def _classify_uri_risk(raw_uri: str) -> Optional[str]:
     """Return risk indicator label if a PDF /URI contains a dangerous execution scheme or cloud IMDS target."""
-    compact = re.sub(r"[\x00-\x20]+", "", (raw_uri or "").strip()).lower()
+    decoded = unquote(raw_uri or "")
+    compact = re.sub(r"[\x00-\x20]+", "", decoded.strip()).lower()
     if compact.startswith(_DANGEROUS_URI_SCHEMES):
         return "dangerous_uri_scheme"
     if _METADATA_URI_RE.search(compact):
@@ -59,6 +61,9 @@ def _classify_uri_risk(raw_uri: str) -> Optional[str]:
 
 _WIN_PATH_PATTERN = re.compile(
     r"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public(?:[\\/]|$)|Default(?:[\\/]|$)|All Users(?:[\\/]|$)|\[REDACTED-USER\])[^\\/:*?\"<>|\r\n]+"
+)
+_LINUX_HOME_PATTERN = re.compile(
+    r"/home/(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$))[^/\r\n\s\"'<>]+"
 )
 
 
@@ -114,6 +119,8 @@ def _scan_pdf_objects_for_triggers(reader: pypdf.PdfReader) -> List[str]:
                 xmp_text = meta_obj.get_data().decode("utf-8", errors="replace")
                 if _WIN_PATH_PATTERN.search(xmp_text):
                     found.add("xmp_windows_path_leak")
+                if _LINUX_HOME_PATTERN.search(xmp_text):
+                    found.add("xmp_linux_home_leak")
         except Exception as exc:
             logger.debug("Skipping unreadable XMP metadata stream: %s", exc)
 
@@ -161,23 +168,28 @@ def execute_pdf_metadata_scrubber(
 ) -> Dict[str, Any]:
     """Inspect or purge metadata fields and active threat triggers from a PDF file."""
     if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF file not found: {input_path}")
+        raise FileNotFoundError(sanitize_document_text(f"PDF file not found: {input_path}"))
 
     reader = pypdf.PdfReader(input_path)
     raw_metadata = reader.metadata or {}
 
     metadata_dict: Dict[str, str] = {}
     has_win_path_leak = False
+    has_linux_path_leak = False
     for k, v in raw_metadata.items():
         key_str = str(k).lstrip("/")
         raw_val = str(v)
         if _WIN_PATH_PATTERN.search(raw_val):
             has_win_path_leak = True
+        if _LINUX_HOME_PATTERN.search(raw_val):
+            has_linux_path_leak = True
         metadata_dict[key_str] = sanitize_document_text(raw_val)
 
     security_indicators = _scan_pdf_objects_for_triggers(reader)
     if has_win_path_leak and "windows_path_leak" not in security_indicators:
         security_indicators.append("windows_path_leak")
+    if has_linux_path_leak and "linux_home_path_leak" not in security_indicators:
+        security_indicators.append("linux_home_path_leak")
 
     if inspect_only or not output_path:
         return {
