@@ -568,8 +568,11 @@ def test_privacy_kv_prose_pdf_dangerous_uri_ssrf_and_encrypt_path_redaction(tmp_
         password="StrongPassword!1",
         algorithm="RC4-128",
     )
+    import getpass
+    user = getpass.getuser()
     assert "[REDACTED-USER]" in enc_res["input_path"] or "Users" not in enc_res["input_path"]
-    assert f"Users\\{os.getlogin()}" not in enc_res["output_path"] if hasattr(os, "getlogin") else True
+    assert f"Users\\{user}" not in enc_res["output_path"]
+    assert f"/home/{user}" not in enc_res["output_path"]
 
 
 def test_privacy_linux_home_unspecified_percent_encoded_uri_xmp_and_text_extractor_paths(tmp_path):
@@ -630,8 +633,11 @@ def test_privacy_linux_home_unspecified_percent_encoded_uri_xmp_and_text_extract
     with pytest.raises(FileNotFoundError, match=r"\[REDACTED-USER\]"):
         execute_pdf_text_extractor(input_path="C:/Users/abdelrahman/missing.pdf")
 
+    import getpass
+    user = getpass.getuser()
     txt_out = tmp_path / "extracted.json"
     ext_res = execute_pdf_text_extractor(input_path=str(pdf_path), output_path=str(txt_out), output_format="json")
     assert ext_res["status"] == "success"
-    assert f"Users\\{os.getlogin()}" not in ext_res["input_path"] if hasattr(os, "getlogin") else True
+    assert f"Users\\{user}" not in ext_res["input_path"]
+    assert f"/home/{user}" not in ext_res["input_path"]
 
