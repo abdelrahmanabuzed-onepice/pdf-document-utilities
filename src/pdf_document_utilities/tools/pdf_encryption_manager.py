@@ -6,7 +6,12 @@ import sys
 from typing import Any, Dict, List, Optional
 import pypdf
 
-from pdf_document_utilities.tools._privacy import sanitize_document_text
+from pdf_document_utilities.tools._privacy import (
+    atomic_binary_write,
+    close_pdf_reader,
+    sanitize_document_text,
+    validate_local_path,
+)
 
 try:
     import cryptography  # noqa: F401
@@ -36,65 +41,74 @@ def execute_pdf_encryption_manager(
     Returns:
         Structured dictionary reporting encryption status.
     """
-    if not password:
+    if not isinstance(mode, str) or mode not in ("encrypt", "decrypt"):
+        raise ValueError(f"Unknown mode: {mode!r}. Choose 'encrypt' or 'decrypt'.")
+    if isinstance(password, bool) or not isinstance(password, str) or not password:
         raise ValueError("Password must not be empty.")
-    if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {sanitize_document_text(input_path)}")
+    if owner_password is not None and (isinstance(owner_password, bool) or not isinstance(owner_password, str)):
+        raise ValueError("owner_password must be a string when provided.")
+    if not isinstance(algorithm, str):
+        raise ValueError(f"Unsupported encryption algorithm: {algorithm!r}. Choose 'AES-256', 'AES-128', or 'RC4-128'.")
+    validate_local_path(input_path, field_name="input_path", must_exist=True)
+    validate_local_path(output_path, field_name="output_path", must_exist=False)
 
     reader = pypdf.PdfReader(input_path)
+    try:
+        selected_algo = "none"
+        if mode == "decrypt":
+            if reader.is_encrypted:
+                decrypt_res = reader.decrypt(password)
+                if decrypt_res == 0:
+                    raise ValueError("Decryption failed: Incorrect password provided.")
 
-    if mode == "decrypt":
-        if reader.is_encrypted:
-            decrypt_res = reader.decrypt(password)
-            if decrypt_res == 0:
-                raise ValueError("Decryption failed: Incorrect password provided.")
+            writer = pypdf.PdfWriter()
+            for page in reader.pages:
+                writer.add_page(page)
 
-        writer = pypdf.PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
+        elif mode == "encrypt":
+            if reader.is_encrypted:
+                decrypt_res = reader.decrypt(password)
+                if decrypt_res == 0:
+                    raise ValueError("Input PDF is already encrypted and provided password is incorrect.")
 
-    elif mode == "encrypt":
-        if reader.is_encrypted:
-            decrypt_res = reader.decrypt(password)
-            if decrypt_res == 0:
-                raise ValueError("Input PDF is already encrypted and provided password is incorrect.")
+            writer = pypdf.PdfWriter()
+            for page in reader.pages:
+                writer.add_page(page)
 
-        writer = pypdf.PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
+            # Enforce explicit allowed algorithm rather than silently falling back on unknown strings
+            algo_flag = (algorithm or "").strip().upper()
+            if algo_flag not in {"AES-256", "AES-128", "RC4-128"}:
+                raise ValueError(f"Unsupported encryption algorithm: {algorithm!r}. Choose 'AES-256', 'AES-128', or 'RC4-128'.")
+            if "AES" in algo_flag:
+                if not _SUPPORTS_AES:
+                    raise RuntimeError(
+                        "AES encryption requires the 'cryptography' package. "
+                        "Install 'cryptography' or explicitly specify algorithm='RC4-128'."
+                    )
+                selected_algo = algo_flag
+            else:
+                selected_algo = "RC4-128"
 
-        # Enforce explicit allowed algorithm rather than silently falling back on unknown strings
-        algo_flag = (algorithm or "").strip().upper()
-        if algo_flag not in {"AES-256", "AES-128", "RC4-128"}:
-            raise ValueError(f"Unsupported encryption algorithm: {algorithm!r}. Choose 'AES-256', 'AES-128', or 'RC4-128'.")
-        if "AES" in algo_flag:
-            if not _SUPPORTS_AES:
-                raise RuntimeError(
-                    "AES encryption requires the 'cryptography' package. "
-                    "Install 'cryptography' or explicitly specify algorithm='RC4-128'."
-                )
-            selected_algo = algo_flag
+            writer.encrypt(
+                user_password=password,
+                owner_password=owner_password or password,
+                algorithm=selected_algo,
+            )
         else:
-            selected_algo = "RC4-128"
+            raise ValueError(f"Unknown mode: {mode}. Choose 'encrypt' or 'decrypt'.")
 
-        writer.encrypt(
-            user_password=password,
-            owner_password=owner_password or password,
-            algorithm=selected_algo,
-        )
-    else:
-        raise ValueError(f"Unknown mode: {mode}. Choose 'encrypt' or 'decrypt'.")
-
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
-    with open(output_path, "wb") as out_f:
-        writer.write(out_f)
+        with atomic_binary_write(output_path, pre_replace_hook=lambda: close_pdf_reader(reader)) as out_f:
+            writer.write(out_f)
+        pages_processed = len(writer.pages)
+    finally:
+        close_pdf_reader(reader)
 
     return {
         "status": "success",
         "mode": mode,
         "input_path": sanitize_document_text(input_path),
         "output_path": sanitize_document_text(output_path),
-        "pages_processed": len(writer.pages),
+        "pages_processed": pages_processed,
         "algorithm": selected_algo if mode == "encrypt" else "none",
         "security_warning": (
             "RC4-128 is cryptographically deprecated; migrate to AES-256."
@@ -145,7 +159,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Success: {res['mode'].capitalize()} written to {res['output_path']} ({res['pages_processed']} pages)")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Error: {exc}\n")
+        sys.stderr.write(sanitize_document_text(f"Error: {exc}\n"))
         return 1
 
 

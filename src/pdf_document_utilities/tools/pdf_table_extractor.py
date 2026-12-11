@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import os
 import re
 import sys
@@ -11,8 +12,11 @@ from typing import Any, Dict, List, Optional
 import pypdf
 
 from pdf_document_utilities.tools._privacy import (
+    atomic_write_text,
+    close_pdf_reader,
     csv_safe_cell,
     sanitize_document_text,
+    validate_local_path,
 )
 
 
@@ -25,11 +29,16 @@ def _extract_tables_from_text(text: str, min_columns: int = 2) -> List[List[List
     for line in lines:
         # Check if line contains pipe or multi-space column separators
         if "|" in line:
-            parts = [p.strip() for p in line.split("|") if p.strip()]
+            stripped = line.strip()
+            if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1:
+                stripped = stripped[1:-1]
+            parts = [p.strip() for p in stripped.split("|")]
+            has_enough = sum(1 for p in parts if p) >= min_columns
         else:
             parts = [p.strip() for p in re.split(r"\s{2,}|\t+", line) if p.strip()]
+            has_enough = len(parts) >= min_columns
 
-        if len(parts) >= min_columns:
+        if has_enough:
             current_table.append(parts)
         else:
             if len(current_table) >= 2:
@@ -51,46 +60,58 @@ def execute_pdf_table_extractor(
     excel_bom: bool = False,
 ) -> Dict[str, Any]:
     """Extract structured tabular data from PDF documents into sanitized CSV matrices."""
-    if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {sanitize_document_text(input_path)}")
+    if isinstance(min_columns, bool) or not isinstance(min_columns, int) or min_columns < 1:
+        raise ValueError("min_columns must be an integer >= 1.")
+    if page_numbers is not None and not isinstance(page_numbers, (list, tuple)):
+        raise ValueError("page_numbers must be a list or tuple of 1-indexed page numbers.")
+    validate_local_path(input_path, field_name="input_path", must_exist=True)
+    if output_path is not None:
+        validate_local_path(output_path, field_name="output_path", must_exist=False)
 
     reader = pypdf.PdfReader(input_path)
-    total_pages = len(reader.pages)
+    try:
+        total_pages = len(reader.pages)
 
-    if page_numbers:
-        target_indices = [p - 1 for p in page_numbers if 1 <= p <= total_pages]
-    else:
-        target_indices = list(range(total_pages))
+        if page_numbers:
+            target_indices = [
+                p - 1 for p in page_numbers
+                if not isinstance(p, bool) and isinstance(p, int) and 1 <= p <= total_pages
+            ]
+        else:
+            target_indices = list(range(total_pages))
 
-    all_tables: List[Dict[str, Any]] = []
-    flat_rows: List[List[str]] = []
+        all_tables: List[Dict[str, Any]] = []
+        flat_rows: List[List[str]] = []
 
-    for idx in target_indices:
-        page = reader.pages[idx]
-        text = page.extract_text() or ""
-        if redact_privacy:
-            text = sanitize_document_text(text)
-        page_tables = _extract_tables_from_text(text, min_columns=min_columns)
+        for idx in target_indices:
+            page = reader.pages[idx]
+            text = page.extract_text() or ""
+            if redact_privacy:
+                text = sanitize_document_text(text)
+            page_tables = _extract_tables_from_text(text, min_columns=min_columns)
 
-        for t_idx, tbl in enumerate(page_tables):
-            all_tables.append({
-                "page": idx + 1,
-                "table_index": t_idx + 1,
-                "row_count": len(tbl),
-                "column_count": max(len(r) for r in tbl) if tbl else 0,
-                "rows": tbl,
-            })
-            flat_rows.extend(tbl)
+            for t_idx, tbl in enumerate(page_tables):
+                all_tables.append({
+                    "page": idx + 1,
+                    "table_index": t_idx + 1,
+                    "row_count": len(tbl),
+                    "column_count": max(len(r) for r in tbl) if tbl else 0,
+                    "rows": tbl,
+                })
+                flat_rows.extend(tbl)
 
-    if output_path and flat_rows:
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
-        max_cols = max(len(r) for r in flat_rows)
-        out_enc = "utf-8-sig" if excel_bom else "utf-8"
-        with open(output_path, "w", encoding=out_enc, newline="") as out_f:
-            writer = csv.writer(out_f)
-            for row in flat_rows:
-                padded = row + [""] * (max_cols - len(row))
-                writer.writerow([csv_safe_cell(cell) for cell in padded])
+        if output_path:
+            out_enc = "utf-8-sig" if excel_bom else "utf-8"
+            buf = io.StringIO()
+            if flat_rows:
+                max_cols = max(len(r) for r in flat_rows)
+                writer = csv.writer(buf)
+                for row in flat_rows:
+                    padded = row + [""] * (max_cols - len(row))
+                    writer.writerow([csv_safe_cell(cell) for cell in padded])
+            atomic_write_text(output_path, buf.getvalue(), encoding=out_enc, newline="")
+    finally:
+        close_pdf_reader(reader)
 
     return {
         "status": "success",
@@ -142,7 +163,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Extracted {res['tables_detected']} tables ({res['total_rows_extracted']} rows) from {res['input_path']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Error: {exc}\n")
+        sys.stderr.write(sanitize_document_text(f"Error: {exc}\n"))
         return 1
 
 

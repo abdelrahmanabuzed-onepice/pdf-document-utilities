@@ -3,9 +3,22 @@
 import argparse
 import json
 import os
+import re
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 import pypdf
+
+from pdf_document_utilities.tools._privacy import (
+    atomic_binary_write,
+    close_pdf_reader,
+    has_symlink_or_reparse_ancestor,
+    is_symlink_or_reparse,
+    read_safe_bytes_file,
+    sanitize_document_text,
+    validate_local_path,
+)
+
+_MAX_BOOKMARK_DEPTH = 64
 
 
 def execute_pdf_bookmark_toc_builder(
@@ -24,47 +37,71 @@ def execute_pdf_bookmark_toc_builder(
     Returns:
         Structured dictionary summarizing injected bookmarks.
     """
-    if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {input_path}")
+    validate_local_path(input_path, field_name="input_path", must_exist=True)
+    validate_local_path(output_path, field_name="output_path", must_exist=False)
+    if not isinstance(bookmarks, list):
+        raise ValueError("bookmarks must be a list of bookmark definitions.")
 
     reader = pypdf.PdfReader(input_path)
-    total_pages = len(reader.pages)
+    try:
+        total_pages = len(reader.pages)
+        if total_pages == 0:
+            raise ValueError("Cannot inject bookmarks into a PDF with zero pages.")
 
-    writer = pypdf.PdfWriter()
-    for page in reader.pages:
-        writer.add_page(page)
+        writer = pypdf.PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
 
-    injected_count = 0
+        injected_count = 0
+        seen_containers: Set[int] = set()
 
-    def add_outline_recursive(items: List[Dict[str, Any]], parent_outline=None):
-        nonlocal injected_count
-        for item in items:
-            title = str(item.get("title", "Untitled"))
-            page_num = int(item.get("page", 1)) - 1
-            if not (0 <= page_num < total_pages):
-                page_num = 0
+        def add_outline_recursive(items: List[Dict[str, Any]], parent_outline=None, depth: int = 0) -> None:
+            nonlocal injected_count
+            if depth > _MAX_BOOKMARK_DEPTH:
+                raise ValueError(f"Bookmark nesting depth exceeds maximum of {_MAX_BOOKMARK_DEPTH}.")
+            container_id = id(items)
+            if container_id in seen_containers:
+                raise ValueError("Cyclic bookmark hierarchy detected.")
+            seen_containers.add(container_id)
+            try:
+                for item in items:
+                    if not isinstance(item, dict):
+                        raise ValueError("Each bookmark entry must be a mapping object.")
+                    raw_title = str(item.get("title", "Untitled"))
+                    title = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_title).strip() or "Untitled"
+                    raw_page = item.get("page", 1)
+                    if isinstance(raw_page, bool) or not isinstance(raw_page, (int, str)):
+                        raise ValueError(f"Invalid bookmark page value: {raw_page!r}.")
+                    page_num = int(raw_page) - 1
+                    if not (0 <= page_num < total_pages):
+                        page_num = 0
 
-            outline_item = writer.add_outline_item(
-                title=title,
-                page_number=page_num,
-                parent=parent_outline,
-            )
-            injected_count += 1
+                    outline_item = writer.add_outline_item(
+                        title=title,
+                        page_number=page_num,
+                        parent=parent_outline,
+                    )
+                    injected_count += 1
 
-            children = item.get("children", [])
-            if children and isinstance(children, list):
-                add_outline_recursive(children, parent_outline=outline_item)
+                    children = item.get("children", [])
+                    if children:
+                        if not isinstance(children, list):
+                            raise ValueError("Bookmark 'children' must be a list.")
+                        add_outline_recursive(children, parent_outline=outline_item, depth=depth + 1)
+            finally:
+                seen_containers.discard(container_id)
 
-    add_outline_recursive(bookmarks)
+        add_outline_recursive(bookmarks)
 
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
-    with open(output_path, "wb") as out_f:
-        writer.write(out_f)
+        with atomic_binary_write(output_path, pre_replace_hook=lambda: close_pdf_reader(reader)) as out_f:
+            writer.write(out_f)
+    finally:
+        close_pdf_reader(reader)
 
     return {
         "status": "success",
-        "input_path": input_path,
-        "output_path": output_path,
+        "input_path": sanitize_document_text(input_path),
+        "output_path": sanitize_document_text(output_path),
         "bookmarks_injected": injected_count,
         "total_pages": total_pages,
     }
@@ -91,11 +128,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if os.path.isfile(args.bookmarks_json):
-            with open(args.bookmarks_json, "r", encoding="utf-8") as f:
-                b_data = json.load(f)
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in args.bookmarks_json):
+            raise ValueError("Invalid control character in bookmarks_json.")
+        stripped_bm = args.bookmarks_json.lstrip("\ufeff").strip()
+        if stripped_bm.startswith(("[", "{")):
+            b_data = json.loads(stripped_bm)
         else:
-            b_data = json.loads(args.bookmarks_json)
+            if is_symlink_or_reparse(args.bookmarks_json) or has_symlink_or_reparse_ancestor(args.bookmarks_json):
+                raise ValueError(sanitize_document_text(f"Refusing symlink/reparse bookmarks_json: {args.bookmarks_json}"))
+            if os.path.isfile(args.bookmarks_json):
+                max_json_bytes = 10 * 1024 * 1024
+                raw_json = read_safe_bytes_file(
+                    args.bookmarks_json,
+                    field_name="bookmarks_json",
+                    max_bytes=max_json_bytes,
+                )
+                b_data = json.loads(raw_json.decode("utf-8-sig"))
+            else:
+                b_data = json.loads(args.bookmarks_json)
+        if not isinstance(b_data, (list, dict)):
+            raise ValueError("Bookmarks JSON must decode to a list or bookmark object.")
 
         res = execute_pdf_bookmark_toc_builder(
             input_path=args.input,
@@ -105,7 +157,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Injected {res['bookmarks_injected']} bookmarks into {res['output_path']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Error: {exc}\n")
+        sys.stderr.write(sanitize_document_text(f"Error: {exc}\n"))
         return 1
 
 

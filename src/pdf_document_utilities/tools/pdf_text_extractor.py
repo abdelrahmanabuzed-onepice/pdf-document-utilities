@@ -10,10 +10,44 @@ import sys
 from typing import Any, Dict, List, Optional
 import pypdf
 
-from pdf_document_utilities.tools._privacy import sanitize_document_text
+from pdf_document_utilities.tools._privacy import (
+    atomic_write_text,
+    close_pdf_reader,
+    sanitize_document_text,
+    validate_local_path,
+)
 
 _EMAIL_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_ASSET_EMAIL_EXTS = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".css",
+    ".js",
+    ".woff",
+    ".woff2",
+    ".avif",
+    ".ico",
+    ".map",
+    ".ttf",
+    ".eot",
+)
+
+
+def _is_plausible_email(candidate: str) -> bool:
+    """Filter out asset filenames and package version strings (e.g. react@18.2.0) extracted as emails."""
+    e_low = candidate.strip(".").lower()
+    if len(e_low) >= 80 or e_low.endswith(_ASSET_EMAIL_EXTS):
+        return False
+    local, _, dom = e_low.partition("@")
+    if not local or "." not in dom or ".." in dom:
+        return False
+    tld = dom.rsplit(".", 1)[-1]
+    return (tld.isalpha() and len(tld) >= 2) or (tld.startswith("xn--") and len(tld) > 4)
 
 
 def execute_pdf_text_extractor(
@@ -24,58 +58,83 @@ def execute_pdf_text_extractor(
     redact_public_ips: bool = True,
 ) -> Dict[str, Any]:
     """Extract textual content from PDF pages with bilingual Arabic stats and IOC scrubbing."""
-    if not os.path.isfile(input_path):
-        raise FileNotFoundError(sanitize_document_text(f"PDF document not found: {input_path}"))
+    validate_local_path(input_path, field_name="input_path", must_exist=True)
+    if output_path is not None:
+        validate_local_path(output_path, field_name="output_path", must_exist=False)
+    if page_numbers is not None and not isinstance(page_numbers, (list, tuple)):
+        raise ValueError("page_numbers must be a list or tuple of 1-indexed page numbers.")
+    if not isinstance(output_format, str):
+        raise ValueError(f"Unsupported output_format: {output_format!r}. Choose 'text' or 'json'.")
     fmt = output_format.lower()
     if fmt not in ("text", "json"):
         raise ValueError(f"Unsupported output_format: {output_format!r}. Choose 'text' or 'json'.")
 
     reader = pypdf.PdfReader(input_path)
-    total_pages = len(reader.pages)
+    try:
+        total_pages = len(reader.pages)
 
-    if page_numbers:
-        target_indices = [p - 1 for p in page_numbers if 1 <= p <= total_pages]
-    else:
-        target_indices = list(range(total_pages))
+        if page_numbers:
+            target_indices = [
+                p - 1 for p in page_numbers
+                if not isinstance(p, bool) and isinstance(p, int) and 1 <= p <= total_pages
+            ]
+        else:
+            target_indices = list(range(total_pages))
 
-    pages_text: List[Dict[str, Any]] = []
-    full_text_chunks: List[str] = []
-    found_urls: List[str] = []
-    found_emails: List[str] = []
-    arabic_chars_total = 0
+        pages_text: List[Dict[str, Any]] = []
+        full_text_chunks: List[str] = []
+        found_urls: List[str] = []
+        found_emails: List[str] = []
+        arabic_chars_total = 0
 
-    for idx in target_indices:
-        page = reader.pages[idx]
-        raw_extracted = page.extract_text() or ""
-        safe_extracted = sanitize_document_text(raw_extracted, redact_ips=redact_public_ips)
-        arabic_chars_total += sum(1 for ch in safe_extracted if "\u0600" <= ch <= "\u06FF")
+        for idx in target_indices:
+            page = reader.pages[idx]
+            raw_extracted = page.extract_text() or ""
+            safe_extracted = sanitize_document_text(raw_extracted, redact_ips=redact_public_ips)
+            arabic_chars_total += sum(
+                1
+                for ch in safe_extracted
+                if (
+                    "\u0600" <= ch <= "\u06FF"
+                    or "\u0750" <= ch <= "\u077F"
+                    or "\uFB50" <= ch <= "\uFDFF"
+                    or "\uFE70" <= ch <= "\uFEFF"
+                )
+            )
 
-        for u in _URL_RE.findall(safe_extracted):
-            cleaned_u = u.rstrip(".,;:)]}>")
-            if cleaned_u not in found_urls:
-                found_urls.append(cleaned_u)
-        for em in _EMAIL_RE.findall(safe_extracted):
-            em_low = em.lower()
-            if em_low not in found_emails:
-                found_emails.append(em_low)
+            for u in _URL_RE.findall(safe_extracted):
+                cleaned_u = u.rstrip(".,;:)]}>")
+                if cleaned_u not in found_urls:
+                    found_urls.append(cleaned_u)
+            for em in _EMAIL_RE.findall(safe_extracted):
+                em_low = em.strip(".").lower()
+                if _is_plausible_email(em_low) and em_low not in found_emails:
+                    found_emails.append(em_low)
 
-        pages_text.append({
-            "page_number": idx + 1,
-            "text": safe_extracted,
-            "character_count": len(safe_extracted),
-            "word_count": len(safe_extracted.split()),
-        })
-        full_text_chunks.append(f"--- Page {idx + 1} ---\n{safe_extracted}\n")
+            pages_text.append({
+                "page_number": idx + 1,
+                "text": safe_extracted,
+                "character_count": len(safe_extracted),
+                "word_count": len(safe_extracted.split()),
+            })
+            full_text_chunks.append(f"--- Page {idx + 1} ---\n{safe_extracted}\n")
 
-    combined_text = "\n".join(full_text_chunks)
+        combined_text = "\n".join(full_text_chunks)
 
-    if output_path:
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as out_f:
-            if fmt == "json":
-                json.dump(pages_text, out_f, indent=2, ensure_ascii=False)
-            else:
-                out_f.write(combined_text)
+        if output_path:
+            payload = (
+                json.dumps(pages_text, indent=2, ensure_ascii=False)
+                if fmt == "json"
+                else combined_text
+            )
+            atomic_write_text(
+                output_path,
+                payload,
+                encoding="utf-8",
+                newline="" if fmt == "json" else None,
+            )
+    finally:
+        close_pdf_reader(reader)
 
     total_characters = sum(p["character_count"] for p in pages_text)
     total_words = sum(p["word_count"] for p in pages_text)
@@ -136,7 +195,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Error: {exc}\n")
+        sys.stderr.write(sanitize_document_text(f"Error: {exc}\n"))
         return 1
 
 

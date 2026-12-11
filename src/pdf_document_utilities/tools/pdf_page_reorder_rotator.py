@@ -6,6 +6,13 @@ import sys
 from typing import Any, Dict, List, Optional
 import pypdf
 
+from pdf_document_utilities.tools._privacy import (
+    atomic_binary_write,
+    close_pdf_reader,
+    sanitize_document_text,
+    validate_local_path,
+)
+
 
 def execute_pdf_page_reorder_rotator(
     input_path: str,
@@ -26,39 +33,52 @@ def execute_pdf_page_reorder_rotator(
     Returns:
         Structured dictionary summarizing executed reordering and rotations.
     """
-    if not os.path.isfile(input_path):
-        raise FileNotFoundError(f"PDF document not found: {input_path}")
+    if isinstance(global_rotation, bool) or global_rotation not in (0, 90, 180, 270):
+        raise ValueError(f"Invalid global_rotation angle: {global_rotation!r}. Expected 0, 90, 180, or 270.")
+    rotations = rotations or {}
+    if not isinstance(rotations, dict):
+        raise ValueError("rotations must be a mapping of 1-indexed page number to angle.")
+    for p_key, rot_val in rotations.items():
+        if isinstance(p_key, bool) or not isinstance(p_key, int):
+            raise ValueError(f"Invalid page number key in rotations: {p_key!r}.")
+        if isinstance(rot_val, bool) or rot_val not in (0, 90, 180, 270):
+            raise ValueError(f"Invalid rotation angle for page {p_key}: {rot_val!r}. Expected 0, 90, 180, or 270.")
+    if page_order is not None and not isinstance(page_order, (list, tuple)):
+        raise ValueError("page_order must be a list or tuple of 1-indexed page numbers.")
+    validate_local_path(input_path, field_name="input_path", must_exist=True)
+    validate_local_path(output_path, field_name="output_path", must_exist=False)
 
     reader = pypdf.PdfReader(input_path)
-    total_pages = len(reader.pages)
+    try:
+        total_pages = len(reader.pages)
 
-    if not page_order:
-        page_order = list(range(1, total_pages + 1))
+        if page_order is None or (isinstance(page_order, (list, tuple)) and len(page_order) == 0):
+            page_order = list(range(1, total_pages + 1))
 
-    rotations = rotations or {}
-    writer = pypdf.PdfWriter()
-    applied_rotations: Dict[int, int] = {}
+        writer = pypdf.PdfWriter()
+        applied_rotations: Dict[int, int] = {}
 
-    for target_p in page_order:
-        if not (1 <= target_p <= total_pages):
-            continue
-        page = reader.pages[target_p - 1]
-        rot = rotations.get(target_p, global_rotation)
-        if rot in (90, 180, 270):
-            page.rotate(rot)
-            applied_rotations[target_p] = rot
-        writer.add_page(page)
+        for target_p in page_order:
+            if isinstance(target_p, bool) or not isinstance(target_p, int) or not (1 <= target_p <= total_pages):
+                continue
+            added_page = writer.add_page(reader.pages[target_p - 1])
+            rot = rotations.get(target_p, global_rotation)
+            if rot in (90, 180, 270):
+                added_page.rotate(rot)
+                applied_rotations[target_p] = rot
 
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
-    with open(output_path, "wb") as out_f:
-        writer.write(out_f)
+        with atomic_binary_write(output_path, pre_replace_hook=lambda: close_pdf_reader(reader)) as out_f:
+            writer.write(out_f)
+        output_page_count = len(writer.pages)
+    finally:
+        close_pdf_reader(reader)
 
     return {
         "status": "success",
-        "input_path": input_path,
-        "output_path": output_path,
+        "input_path": sanitize_document_text(input_path),
+        "output_path": sanitize_document_text(output_path),
         "original_page_count": total_pages,
-        "output_page_count": len(writer.pages),
+        "output_page_count": output_page_count,
         "page_order": page_order,
         "rotations_applied": applied_rotations,
     }
@@ -103,7 +123,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Reordered PDF written to {res['output_path']} ({res['output_page_count']} pages)")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"Error: {exc}\n")
+        sys.stderr.write(sanitize_document_text(f"Error: {exc}\n"))
         return 1
 
 
