@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 _s = str(Path(__file__).resolve().parent.parent)
@@ -7,8 +9,9 @@ if _s not in sys.path:
 """Unified Command Line Interface dispatcher for PDF Document Utilities."""
 
 import argparse
-import sys
 from typing import List, Optional
+
+__version__ = "1.1.0"
 
 from pdf_document_utilities.tools.pdf_merge_splitter import build_parser as parse_merge, main as main_merge
 from pdf_document_utilities.tools.pdf_metadata_scrubber import build_parser as parse_scrub, main as main_scrub
@@ -28,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="pdf-tools-cli",
         description="PDF Document Utilities: Unified document processing suite.",
     )
+    parser.add_argument("--version", action="version", version=f"PDF Document Utilities v{__version__}")
     subparsers = parser.add_subparsers(dest="command", help="Available PDF utility subcommands")
 
     subparsers.add_parser("merge-split", parents=[parse_merge()], add_help=False, help="Merge PDFs or extract page ranges")
@@ -52,6 +56,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()
+        return 0
+    if argv[0] in ("-v", "--version"):
+        print(f"PDF Document Utilities v{__version__}")
         return 0
 
     command_map = {

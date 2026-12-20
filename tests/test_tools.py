@@ -1648,12 +1648,12 @@ def test_cycle_490_direct_dict_acroform_scrub_without_self_collision_and_page_js
     })
 
     class _WriterStub(pypdf.PdfWriter):
-        def add_page(self, page, *a, **kw):
-            out_p = super().add_page(page, *a, **kw)
+        def clone_document_from_reader(self, rdr, *a, **kw):
+            out = super().clone_document_from_reader(rdr, *a, **kw)
             self._root_object[pypdf.generic.NameObject("/AcroForm")] = pypdf.generic.DictionaryObject({
                 pypdf.generic.NameObject("/Fields"): pypdf.generic.ArrayObject([direct_group]),
             })
-            return out_p
+            return out
 
     # Also test page & widget direct /JS stripping end-to-end
     src_writer = pypdf.PdfWriter()

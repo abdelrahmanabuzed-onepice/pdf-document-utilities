@@ -8,8 +8,13 @@ import io
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pypdf
+
+_src_dir = str(Path(__file__).resolve().parents[2])
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 
 from pdf_document_utilities.tools._privacy import (
     atomic_write_text,
@@ -85,7 +90,10 @@ def execute_pdf_table_extractor(
 
         for idx in target_indices:
             page = reader.pages[idx]
-            text = page.extract_text() or ""
+            try:
+                text = page.extract_text(extraction_mode="layout") or ""
+            except (TypeError, KeyError):
+                text = page.extract_text() or ""
             if redact_privacy:
                 text = sanitize_document_text(text)
             page_tables = _extract_tables_from_text(text, min_columns=min_columns)
@@ -145,6 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Minimum columns to qualify as tabular data",
     )
     parser.add_argument("--excel-bom", action="store_true", help="Write UTF-8-SIG BOM for Arabic Excel CSV compatibility")
+    parser.add_argument("--no-redact", action="store_true", help="Disable automatic IP/user-path privacy redaction")
     return parser
 
 
@@ -158,6 +167,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             output_path=args.output,
             page_numbers=args.pages,
             min_columns=args.min_cols,
+            redact_privacy=not args.no_redact,
             excel_bom=args.excel_bom,
         )
         print(f"Extracted {res['tables_detected']} tables ({res['total_rows_extracted']} rows) from {res['input_path']}")

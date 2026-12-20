@@ -7,8 +7,13 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pypdf
+
+_src_dir = str(Path(__file__).resolve().parents[2])
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 
 from pdf_document_utilities.tools._privacy import (
     atomic_write_text,
@@ -89,7 +94,10 @@ def execute_pdf_text_extractor(
 
         for idx in target_indices:
             page = reader.pages[idx]
-            raw_extracted = page.extract_text() or ""
+            try:
+                raw_extracted = page.extract_text(extraction_mode="layout") or ""
+            except (TypeError, KeyError):
+                raw_extracted = page.extract_text() or ""
             safe_extracted = sanitize_document_text(raw_extracted, redact_ips=redact_public_ips)
             arabic_chars_total += sum(
                 1
@@ -175,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="Specific 1-indexed page numbers to extract",
     )
+    parser.add_argument("--no-redact", action="store_true", help="Disable automatic IP/secret redaction in extracted output")
     return parser
 
 
@@ -188,6 +197,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             output_path=args.output,
             output_format=args.format,
             page_numbers=args.pages,
+            redact_public_ips=not args.no_redact,
         )
         print(
             f"Extracted {res['pages_extracted']} pages ({res['total_words']} words, "

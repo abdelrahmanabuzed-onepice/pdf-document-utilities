@@ -1,12 +1,19 @@
 """PDF hierarchical bookmark outline and Table of Contents injection builder."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 import pypdf
+
+_src_dir = str(Path(__file__).resolve().parents[2])
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 
 from pdf_document_utilities.tools._privacy import (
     atomic_binary_write,
@@ -49,8 +56,7 @@ def execute_pdf_bookmark_toc_builder(
             raise ValueError("Cannot inject bookmarks into a PDF with zero pages.")
 
         writer = pypdf.PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
+        writer.clone_document_from_reader(reader)
 
         injected_count = 0
         seen_containers: Set[int] = set()
@@ -74,7 +80,7 @@ def execute_pdf_bookmark_toc_builder(
                         raise ValueError(f"Invalid bookmark page value: {raw_page!r}.")
                     page_num = int(raw_page) - 1
                     if not (0 <= page_num < total_pages):
-                        page_num = 0
+                        raise ValueError(f"Bookmark page {int(raw_page)} is out of bounds (1..{total_pages}).")
 
                     outline_item = writer.add_outline_item(
                         title=title,

@@ -9,9 +9,14 @@ import os
 import re
 import socket
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import unquote, urlsplit
 import pypdf
+
+_src_dir = str(Path(__file__).resolve().parents[2])
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 
 from pdf_document_utilities.tools._privacy import (
     atomic_binary_write,
@@ -139,7 +144,7 @@ def _classify_uri_risk(raw_uri: str) -> Optional[str]:
     return None
 
 _WIN_PATH_PATTERN = re.compile(
-    r"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|Default(?:\s+User)?(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|All Users(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|<USER>(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|\[REDACTED-USER\](?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s))[^\\/:*?\"<>|\r\n;\]},)]+"
+    r"(?i)[A-Z]:[\\/]+Users[\\/]+(?!Public(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|Default(?:\s+User)?(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|All Users(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|<USER>(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|\[REDACTED-USER\](?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s))[^\\/:*?\"<>|\r\n;\]},)\s]+"
 )
 _LINUX_HOME_PATTERN = re.compile(
     r"/home/(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$|;|,|\]|\}|\)|\"|'|\s))[^/\r\n\s\"'<>;\]},)]+"
@@ -179,7 +184,7 @@ def _scan_pdf_objects_for_triggers(reader: pypdf.PdfReader) -> List[str]:
                     found.add(_SUSPICIOUS_PDF_KEYS[str(v)])
                 _walk(v, depth + 1, seen)
         elif isinstance(obj, list):
-            for item in obj[:50]:
+            for item in obj:
                 _walk(item, depth + 1, seen)
 
     def _scan_xmp_stream(meta_ref: Any) -> None:
@@ -200,7 +205,7 @@ def _scan_pdf_objects_for_triggers(reader: pypdf.PdfReader) -> List[str]:
     root = reader.trailer.get("/Root")
     if root is not None:
         _walk(root, 0)
-    for page in reader.pages[:25]:
+    for page in reader.pages:
         _walk(page, 0)
         page_obj = page.get_object() if hasattr(page, "get_object") else page
         if isinstance(page_obj, dict) and "/Metadata" in page_obj:
@@ -309,8 +314,8 @@ def execute_pdf_metadata_scrubber(
             }
 
         writer = pypdf.PdfWriter()
-        for page in reader.pages:
-            added_page = writer.add_page(page)
+        writer.clone_document_from_reader(reader)
+        for added_page in writer.pages:
             for meta_key in ("/Metadata", "/PieceInfo"):
                 if meta_key in added_page:
                     del added_page[meta_key]
@@ -318,6 +323,12 @@ def execute_pdf_metadata_scrubber(
                 _strip_page_active_annotations(added_page)
 
         writer.add_metadata({})
+        info_ref = getattr(writer, "_info", None)
+        if info_ref is not None:
+            info_obj = info_ref.get_object() if hasattr(info_ref, "get_object") else info_ref
+            if isinstance(info_obj, dict):
+                info_obj.clear()
+            writer._info = None  # type: ignore[assignment]
         if hasattr(writer, "_root_object"):
             for meta_root_key in ("/Metadata", "/PieceInfo"):
                 if meta_root_key in writer._root_object:

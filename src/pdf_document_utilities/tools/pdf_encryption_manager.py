@@ -1,10 +1,17 @@
 """PDF encryption and decryption security management tool with AES support."""
 
+from __future__ import annotations
+
 import argparse
 import os
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pypdf
+
+_src_dir = str(Path(__file__).resolve().parents[2])
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 
 from pdf_document_utilities.tools._privacy import (
     atomic_binary_write,
@@ -62,8 +69,7 @@ def execute_pdf_encryption_manager(
                     raise ValueError("Decryption failed: Incorrect password provided.")
 
             writer = pypdf.PdfWriter()
-            for page in reader.pages:
-                writer.add_page(page)
+            writer.clone_document_from_reader(reader)
 
         elif mode == "encrypt":
             if reader.is_encrypted:
@@ -72,8 +78,7 @@ def execute_pdf_encryption_manager(
                     raise ValueError("Input PDF is already encrypted and provided password is incorrect.")
 
             writer = pypdf.PdfWriter()
-            for page in reader.pages:
-                writer.add_page(page)
+            writer.clone_document_from_reader(reader)
 
             # Enforce explicit allowed algorithm rather than silently falling back on unknown strings
             algo_flag = (algorithm or "").strip().upper()

@@ -88,7 +88,7 @@ _LINUX_HOME_PATH_RE = re.compile(
     r"(/home/)(?!(?:<USER>|linuxbrew|\[REDACTED-USER\])(?:/|$|;|,|\]|\}|\)|\"|'|\s))([^/\r\n\s\"';\]},)]+)"
 )
 _WIN_USER_PATH_RE = re.compile(
-    r"([A-Za-z]:[\\/]+Users[\\/]+)(?!Public(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|Default(?:\s+User)?(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|All Users(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|<USER>(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|\[REDACTED-USER\](?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s))([^\\/:*?\"<>|\r\n;\]},)]+)",
+    r"([A-Za-z]:[\\/]+Users[\\/]+)(?!Public(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|Default(?:\s+User)?(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|All Users(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|<USER>(?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s)|\[REDACTED-USER\](?:[\\/]|$|;|,|\]|\}|\)|\"|'|\s))([^\\/:*?\"<>|\r\n;\]},)\s]+)",
     re.IGNORECASE,
 )
 
@@ -477,6 +477,7 @@ def atomic_write_text(output_path: str, content: str, *, encoding: str = "utf-8"
     if newline == "":
         raw_bytes = data.encode(encoding)
     else:
-        raw_bytes = data.replace("\n", os.linesep).encode(encoding)
+        normalized = data.replace("\r\n", "\n").replace("\r", "\n")
+        raw_bytes = normalized.replace("\n", os.linesep).encode(encoding)
     with atomic_binary_write(output_path) as out_f:
         out_f.write(raw_bytes)

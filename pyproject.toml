@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=64.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdf-document-utilities"
-version = "1.0.0"
+version = "1.1.0"
 description = "High-throughput, offline PDF manipulation tools for merging, splitting, metadata scrubbing, watermarking, encryption, and extraction."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -20,6 +20,7 @@ classifiers = [
 dependencies = [
     "pypdf>=3.0.0",
     "cryptography>=41.0.0",
+    "Pillow>=9.5.0",
 ]
 
 [project.scripts]
@@ -27,3 +28,13 @@ pdf-tools-cli = "pdf_document_utilities.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+filterwarnings = [
+    "error",
+    "ignore::pytest.PytestWarning:anyio.*",
+    "ignore::pytest.PytestWarning:pytest_asyncio.*",
+    "ignore::DeprecationWarning:opentelemetry.*",
+]

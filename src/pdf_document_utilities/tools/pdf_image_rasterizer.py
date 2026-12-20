@@ -1,11 +1,19 @@
 """PDF embedded image extraction and page rasterization utility."""
 
+from __future__ import annotations
+
 import argparse
+import io
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pypdf
+
+_src_dir = str(Path(__file__).resolve().parents[2])
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
 
 from pdf_document_utilities.tools._privacy import (
     atomic_binary_write,
@@ -16,6 +24,28 @@ from pdf_document_utilities.tools._privacy import (
 )
 
 _ALLOWED_IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg"})
+
+
+def _transcode_image_bytes(raw_bytes: bytes, target_ext: str) -> bytes:
+    """Ensure extracted bytes match target_ext ('png' or 'jpg'/'jpeg') using Pillow when needed."""
+    want_fmt = "JPEG" if target_ext in ("jpg", "jpeg") else "PNG"
+    if target_ext == "png" and raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return raw_bytes
+    if want_fmt == "JPEG" and raw_bytes.startswith(b"\xff\xd8\xff"):
+        return raw_bytes
+    try:
+        from PIL import Image
+    except ImportError:
+        return raw_bytes
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            out_buf = io.BytesIO()
+            if want_fmt == "JPEG" and img.mode in ("RGBA", "LA", "P"):
+                img = img.convert("RGB")
+            img.save(out_buf, format=want_fmt)
+            return out_buf.getvalue()
+    except Exception:
+        return raw_bytes
 
 
 def execute_pdf_image_rasterizer(
@@ -69,14 +99,15 @@ def execute_pdf_image_rasterizer(
                 file_path = os.path.join(output_dir, file_name)
                 validate_local_path(file_path, field_name="image_output_path", must_exist=False)
 
+                out_bytes = _transcode_image_bytes(img.data, safe_ext)
                 with atomic_binary_write(file_path) as f:
-                    f.write(img.data)
+                    f.write(out_bytes)
 
                 extracted_images.append({
                     "page": idx + 1,
                     "image_index": img_idx + 1,
                     "file_path": sanitize_document_text(file_path),
-                    "size_bytes": len(img.data),
+                    "size_bytes": len(out_bytes),
                     "original_name": sanitize_document_text(str(img.name)),
                 })
     finally:
